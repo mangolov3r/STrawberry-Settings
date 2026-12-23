@@ -37,10 +37,19 @@
     let settings = loadSettings();
     let audioCtx = null;
 
+    function reloadApp(clearCache = false) {
+        if (window.STAndroid && typeof window.STAndroid.reloadApp === 'function') {
+            window.STAndroid.reloadApp(Boolean(clearCache));
+        } else {
+            window.location.reload();
+        }
+    }
+
     // 외부(콘솔, 다른 스크립트 등)에서 호출할 수 있는 공용 API
     window.STrawberry = {
         getSettings: () => settings,
         toggleSettings: toggleSettingsPanel,
+        reloadApp,
         setMode: (mode) => {
             if (!['asmr', 'vibrate', 'silent'].includes(mode)) return;
             settings.audio.mode = mode;
@@ -147,7 +156,6 @@
         return null;
     }
 
-    // QR에서 호출 시 확장 탭을 열고 🍓STrawberry Settings 창을 토글
     function toggleSettingsPanel() {
         addSettingsUI();
         const panel = document.getElementById('strawberry_settings_panel');
@@ -193,6 +201,18 @@
                 },
                 ['strawberry'],
                 '🍓STrawberry Settings 창을 열거나 닫습니다.',
+                true,
+                true
+            );
+            ctx.registerSlashCommand(
+                'sb-reload',
+                (args, value) => {
+                    const clear = String(value || args || '').trim().toLowerCase() === 'cache';
+                    reloadApp(clear);
+                    return '';
+                },
+                [],
+                'STrawberry 앱을 새로고침합니다. (/sb-reload cache 시 캐시 삭제 후 새로고침)',
                 true,
                 true
             );
@@ -291,6 +311,15 @@
                     </div>
                 </div>
 
+                <!-- 섹션 2: 앱 관리 (새로고침) -->
+                <div class="st-section" data-module="app">
+                    <div class="st-section-title">🔄 앱 관리</div>
+                    <div class="st-btn-row">
+                        <button id="sb_app_reload" class="menu_button" type="button">앱 새로고침</button>
+                        <button id="sb_app_reload_cache" class="menu_button" type="button">캐시 삭제 후 새로고침</button>
+                    </div>
+                </div>
+
                 <!-- 새 기능은 여기에 .st-section 블록을 추가해 확장할 수 있습니다 -->
             </div>
         </div>`;
@@ -324,6 +353,15 @@
         document.getElementById('sb_test_tap').addEventListener('click', (e) => {
             e.stopPropagation();
             playFeedback('tap');
+        });
+
+        document.getElementById('sb_app_reload').addEventListener('click', (e) => {
+            e.stopPropagation();
+            reloadApp(false);
+        });
+        document.getElementById('sb_app_reload_cache').addEventListener('click', (e) => {
+            e.stopPropagation();
+            reloadApp(true);
         });
     }
 
