@@ -86,7 +86,7 @@
         return sfxLimiterNode;
     }
 
-    // MP3 전체를 50ms 단위로 훑어 '실제로 소리가 나는 구간들'만 목록으로 추출
+    // MP3 전체를 50ms 단위로 훑어 실제로 소리가 나는 구간들만 목록으로 추출
     function analyzeAudioSample(buffer, styleKey) {
         const cfg = STYLE_CONFIG[styleKey] || STYLE_CONFIG.pebble;
         const data = buffer.getChannelData(0);
@@ -113,7 +113,6 @@
             windows.push({ startSec: i / sr, rms });
         }
 
-        // 최대 음량의 일정 비율 이상인 활성 구간만 후보로 채택
         const minRms = Math.max(0.004, maxRms * cfg.energyRatio);
         const maxStartAllowed = Math.max(0, totalDur - cfg.keyDur);
 
@@ -121,13 +120,11 @@
             .filter((w) => w.rms >= minRms && w.startSec <= maxStartAllowed)
             .map((w) => w.startSec);
 
-        // 만약 조건을 만족하는 구간이 없으면 가장 소리가 큰 지점 사용
         if (validStarts.length === 0) {
             const loudest = windows.reduce((best, cur) => (cur.rms > best.rms ? cur : best), windows[0]);
             validStarts = [Math.min(maxStartAllowed, loudest ? loudest.startSec : 0)];
         }
 
-        // 활성 구간 평균 RMS 기준 볼륨 평준화
         const activeRmsList = windows.filter((w) => w.rms >= minRms).map((w) => w.rms);
         const avgActiveRms = activeRmsList.length
             ? activeRmsList.reduce((a, b) => a + b, 0) / activeRmsList.length
@@ -183,7 +180,6 @@
 
         const prev = lastStartMap.get(styleKey);
         let picked = list[Math.floor(Math.random() * list.length)];
-        // 직전과 거의 같은 지점이 연속으로 나오지 않게 몇 번 재추첨
         for (let i = 0; i < 4 && prev !== undefined && Math.abs(picked - prev) < 0.09; i++) {
             picked = list[Math.floor(Math.random() * list.length)];
         }
@@ -455,4 +451,31 @@
         keyEl.addEventListener('change', () => { settings.audio.keySound = keyEl.checked; saveSettings(); });
         tapEl.addEventListener('change', () => { settings.audio.tapSound = tapEl.checked; saveSettings(); });
 
-        document.getElementById('sb_test_key').addEventListener('click
+        document.getElementById('sb_test_key').addEventListener('click', (e) => {
+            e.stopPropagation();
+            playFeedback('key', true);
+        });
+        document.getElementById('sb_test_tap').addEventListener('click', (e) => {
+            e.stopPropagation();
+            playFeedback('tap', true);
+        });
+        document.getElementById('sb_app_reload').addEventListener('click', (e) => {
+            e.stopPropagation();
+            reloadApp(false);
+        });
+        document.getElementById('sb_app_reload_cache').addEventListener('click', (e) => {
+            e.stopPropagation();
+            reloadApp(true);
+        });
+    }
+
+    jQuery(() => {
+        bindEvents();
+        registerSlashCommands();
+        addSettingsUI();
+        setTimeout(() => {
+            registerSlashCommands();
+            addSettingsUI();
+        }, 1500);
+    });
+})();
