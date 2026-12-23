@@ -276,47 +276,47 @@
 
                 <!-- 섹션 1: 오디오 & 진동 -->
                 <div class="st-section" data-module="audio">
-                    <div class="st-section-title">🎧 오디오 & 진동</div>
-                    <label style="display:block; margin-bottom:6px;">
+                    <div class="st-section-title">🎧 오디오 &amp; 진동</div>
+                    <label class="st-field">
                         동작 모드
-                        <select id="sb_asmr_mode" class="text_pole" style="margin-top:4px;">
+                        <select id="sb_asmr_mode" class="text_pole">
                             <option value="asmr">ASMR 사운드</option>
                             <option value="vibrate">진동 모드</option>
                             <option value="silent">무음</option>
                         </select>
                     </label>
-                    <label style="display:block; margin-bottom:6px;">
+                    <label class="st-field">
                         ASMR 음색
-                        <select id="sb_asmr_style" class="text_pole" style="margin-top:4px;">
+                        <select id="sb_asmr_style" class="text_pole">
                             <option value="soft">부드러운 우드/저음</option>
                             <option value="water">맑은 물방울</option>
                             <option value="mechanical">가벼운 기계식</option>
                         </select>
                     </label>
-                    <label style="display:block; margin-bottom:8px;">
+                    <label class="st-field">
                         볼륨: <span id="sb_asmr_vol_text">${Math.round(a.volume * 100)}%</span>
-                        <input id="sb_asmr_volume" type="range" min="0.1" max="1" step="0.05" value="${a.volume}" style="width:100%; margin-top:4px;">
+                        <input id="sb_asmr_volume" type="range" min="0.1" max="1" step="0.05" value="${a.volume}">
                     </label>
-                    <label class="checkbox_label" style="margin-bottom:6px;">
+                    <label class="checkbox_label">
                         <input id="sb_asmr_key" type="checkbox" ${a.keySound ? 'checked' : ''}>
                         <span>타자 칠 때 소리/진동</span>
                     </label>
-                    <label class="checkbox_label" style="margin-bottom:6px;">
+                    <label class="checkbox_label">
                         <input id="sb_asmr_tap" type="checkbox" ${a.tapSound ? 'checked' : ''}>
                         <span>버튼·아이콘 누를 때 소리/진동</span>
                     </label>
                     <div class="st-btn-row">
-                        <button id="sb_test_key" class="menu_button" type="button">타건 테스트</button>
-                        <button id="sb_test_tap" class="menu_button" type="button">클릭 테스트</button>
+                        <button id="sb_test_key" class="menu_button" type="button">⌨️ 타건 테스트</button>
+                        <button id="sb_test_tap" class="menu_button" type="button">🖱️ 클릭 테스트</button>
                     </div>
                 </div>
 
                 <!-- 섹션 2: 앱 관리 (새로고침) -->
                 <div class="st-section" data-module="app">
                     <div class="st-section-title">🔄 앱 관리</div>
-                    <div class="st-btn-row">
-                        <button id="sb_app_reload" class="menu_button" type="button">앱 새로고침</button>
-                        <button id="sb_app_reload_cache" class="menu_button" type="button">캐시 삭제 후 새로고침</button>
+                    <div class="st-btn-stack">
+                        <button id="sb_app_reload" class="menu_button" type="button">🔄 앱 새로고침</button>
+                        <button id="sb_app_reload_cache" class="menu_button" type="button">🧹 캐시 삭제 후 새로고침</button>
                     </div>
                 </div>
 
