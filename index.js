@@ -10,12 +10,12 @@
     };
     const VALID_STYLES = ['pebble', 'wood', 'pencil', 'waterdrop'];
 
-    // 음원이 긴 녹음본일 때 타자/클릭 1회당 최대 재생 길이(초)
-    const MAX_CLIP_DUR = {
-        pebble: { key: 0.14, tap: 0.09 },
-        wood: { key: 0.14, tap: 0.09 },
-        pencil: { key: 0.16, tap: 0.10 },
-        waterdrop: { key: 0.22, tap: 0.14 },
+    // 음색별 재생 길이(초)와 볼륨 보정 배율
+    const STYLE_CONFIG = {
+        pebble:    { keyDur: 0.08, tapDur: 0.055, gainBoost: 1.0,  energyRatio: 0.30 },
+        wood:      { keyDur: 0.16, tapDur: 0.11,  gainBoost: 1.65, energyRatio: 0.25 },
+        pencil:    { keyDur: 0.35, tapDur: 0.22,  gainBoost: 1.25, energyRatio: 0.22 },
+        waterdrop: { keyDur: 0.20, tapDur: 0.13,  gainBoost: 1.0,  energyRatio: 0.28 },
     };
 
     const defaults = {
@@ -59,6 +59,7 @@
     let sfxPreloadedAll = false;
     const sfxSampleCache = new Map();
     const sfxLoadingMap = new Map();
+    const lastStartMap = new Map();
 
     function getAudioCtx() {
         const AC = window.AudioContext || window.webkitAudioContext;
@@ -75,9 +76,9 @@
         if (!ctx) return null;
         if (!sfxLimiterNode || sfxLimiterNode.context !== ctx) {
             sfxLimiterNode = ctx.createDynamicsCompressor();
-            sfxLimiterNode.threshold.setValueAtTime(-14, ctx.currentTime);
-            sfxLimiterNode.knee.setValueAtTime(12, ctx.currentTime);
-            sfxLimiterNode.ratio.setValueAtTime(8, ctx.currentTime);
+            sfxLimiterNode.threshold.setValueAtTime(-12, ctx.currentTime);
+            sfxLimiterNode.knee.setValueAtTime(10, ctx.currentTime);
+            sfxLimiterNode.ratio.setValueAtTime(6, ctx.currentTime);
             sfxLimiterNode.attack.setValueAtTime(0.003, ctx.currentTime);
             sfxLimiterNode.release.setValueAtTime(0.12, ctx.currentTime);
             sfxLimiterNode.connect(ctx.destination);
@@ -85,39 +86,63 @@
         return sfxLimiterNode;
     }
 
-    // 앞쪽 무음 자동 제거 + RMS 볼륨 평준화
-    function analyzeAudioSample(buffer) {
+    // MP3 전체를 50ms 단위로 훑어 '실제로 소리가 나는 구간들'만 목록으로 추출
+    function analyzeAudioSample(buffer, styleKey) {
+        const cfg = STYLE_CONFIG[styleKey] || STYLE_CONFIG.pebble;
         const data = buffer.getChannelData(0);
         const sr = buffer.sampleRate;
-        let firstIdx = -1;
-        let lastIdx = data.length - 1;
+        const totalDur = buffer.duration;
+        const winSec = 0.05;
+        const winSamples = Math.max(1, Math.floor(sr * winSec));
+
+        const windows = [];
+        let maxRms = 0;
         let peak = 0;
 
-        for (let i = 0; i < data.length; i++) {
-            const a = Math.abs(data[i]);
-            if (a > peak) peak = a;
-            if (firstIdx < 0 && a > 0.01) firstIdx = i;
-            if (a > 0.006) lastIdx = i;
+        for (let i = 0; i < data.length; i += winSamples) {
+            const end = Math.min(data.length, i + winSamples);
+            let sumSq = 0;
+            for (let j = i; j < end; j++) {
+                const v = data[j];
+                const a = Math.abs(v);
+                if (a > peak) peak = a;
+                sumSq += v * v;
+            }
+            const rms = Math.sqrt(sumSq / Math.max(1, end - i));
+            if (rms > maxRms) maxRms = rms;
+            windows.push({ startSec: i / sr, rms });
         }
-        if (firstIdx < 0) firstIdx = 0;
 
-        const startSec = Math.max(0, firstIdx / sr - 0.004);
-        const endSec = Math.min(buffer.duration, lastIdx / sr + 0.04);
-        const fullDurSec = Math.max(0.05, endSec - startSec);
+        // 최대 음량의 일정 비율 이상인 활성 구간만 후보로 채택
+        const minRms = Math.max(0.004, maxRms * cfg.energyRatio);
+        const maxStartAllowed = Math.max(0, totalDur - cfg.keyDur);
 
-        // RMS 계산은 앞쪽 1초 이내 활성 구간만 기준으로 측정
-        const rmsEnd = Math.min(lastIdx, firstIdx + sr);
-        let sumSq = 0;
-        const count = Math.max(1, rmsEnd - firstIdx);
-        for (let i = firstIdx; i <= rmsEnd; i++) {
-            sumSq += data[i] * data[i];
+        let validStarts = windows
+            .filter((w) => w.rms >= minRms && w.startSec <= maxStartAllowed)
+            .map((w) => w.startSec);
+
+        // 만약 조건을 만족하는 구간이 없으면 가장 소리가 큰 지점 사용
+        if (validStarts.length === 0) {
+            const loudest = windows.reduce((best, cur) => (cur.rms > best.rms ? cur : best), windows[0]);
+            validStarts = [Math.min(maxStartAllowed, loudest ? loudest.startSec : 0)];
         }
-        const rms = Math.sqrt(sumSq / count) || 0.04;
-        const targetRms = 0.095;
-        const maxSafeGain = peak > 0 ? 0.9 / peak : 1.4;
-        const gainVal = Math.min(1.6, Math.min(maxSafeGain, Math.max(0.2, targetRms / rms)));
 
-        return { buffer, startSec, fullDurSec, gainVal };
+        // 활성 구간 평균 RMS 기준 볼륨 평준화
+        const activeRmsList = windows.filter((w) => w.rms >= minRms).map((w) => w.rms);
+        const avgActiveRms = activeRmsList.length
+            ? activeRmsList.reduce((a, b) => a + b, 0) / activeRmsList.length
+            : (maxRms || 0.04);
+
+        const targetRms = 0.11;
+        const maxSafeGain = peak > 0 ? 1.15 / peak : 1.8;
+        const baseGain = Math.min(2.2, Math.min(maxSafeGain, Math.max(0.25, targetRms / avgActiveRms)));
+
+        return {
+            buffer,
+            totalDur,
+            validStarts,
+            gainVal: baseGain * cfg.gainBoost,
+        };
     }
 
     async function loadSfxSample(styleKey) {
@@ -130,14 +155,19 @@
             try {
                 const ctx = getAudioCtx();
                 if (!ctx) return null;
-                const res = await fetch(`${SFX_BASE_URL}${fileName}`);
-                if (!res.ok) return null;
+                const url = `${SFX_BASE_URL}${fileName}`;
+                const res = await fetch(url);
+                if (!res.ok) {
+                    console.warn('[STrawberry] 음원 로드 실패:', url, res.status);
+                    return null;
+                }
                 const arr = await res.arrayBuffer();
                 const decoded = await ctx.decodeAudioData(arr);
-                const analyzed = analyzeAudioSample(decoded);
+                const analyzed = analyzeAudioSample(decoded, styleKey);
                 sfxSampleCache.set(styleKey, analyzed);
                 return analyzed;
-            } catch {
+            } catch (err) {
+                console.warn('[STrawberry] 음원 디코딩 실패:', fileName, err);
                 return null;
             } finally {
                 sfxLoadingMap.delete(styleKey);
@@ -147,34 +177,50 @@
         return p;
     }
 
+    function pickRandomStart(sample, styleKey) {
+        const list = sample.validStarts;
+        if (!list || list.length <= 1) return list && list[0] ? list[0] : 0;
+
+        const prev = lastStartMap.get(styleKey);
+        let picked = list[Math.floor(Math.random() * list.length)];
+        // 직전과 거의 같은 지점이 연속으로 나오지 않게 몇 번 재추첨
+        for (let i = 0; i < 4 && prev !== undefined && Math.abs(picked - prev) < 0.09; i++) {
+            picked = list[Math.floor(Math.random() * list.length)];
+        }
+        lastStartMap.set(styleKey, picked);
+        return picked;
+    }
+
     function playDecodedSample(sample, styleKey, isKey, userVol) {
         const ctx = getAudioCtx();
         if (!sample || !ctx) return;
 
+        const cfg = STYLE_CONFIG[styleKey] || STYLE_CONFIG.pebble;
         const now = ctx.currentTime;
-        const limits = MAX_CLIP_DUR[styleKey] || { key: 0.15, tap: 0.1 };
-        const maxDur = isKey ? limits.key : limits.tap;
-        const playDur = Math.min(sample.fullDurSec, maxDur);
+        const startSec = pickRandomStart(sample, styleKey);
+        const targetDur = isKey ? cfg.keyDur : cfg.tapDur;
+        const remain = Math.max(0.04, sample.totalDur - startSec);
+        const playDur = Math.min(remain, targetDur);
 
         const src = ctx.createBufferSource();
         src.buffer = sample.buffer;
-        // 자연스러운 미세 음높이 변조 (클릭은 살짝 높게)
         src.playbackRate.value = isKey
-            ? 0.96 + Math.random() * 0.08
-            : 1.06 + Math.random() * 0.04;
+            ? 0.95 + Math.random() * 0.10
+            : 1.04 + Math.random() * 0.05;
 
         const gain = ctx.createGain();
-        const peakGain = sample.gainVal * userVol * (isKey ? 1.0 : 0.78);
-        const fadeOutStart = Math.max(0.015, playDur - 0.035);
+        const peakGain = Math.min(2.5, sample.gainVal * userVol * (isKey ? 1.0 : 0.8));
+        const fadeIn = Math.min(0.008, playDur * 0.15);
+        const fadeOutStart = Math.max(fadeIn + 0.01, playDur - Math.min(0.04, playDur * 0.35));
 
         gain.gain.setValueAtTime(0.0001, now);
-        gain.gain.linearRampToValueAtTime(peakGain, now + 0.004);
+        gain.gain.linearRampToValueAtTime(peakGain, now + fadeIn);
         gain.gain.setValueAtTime(peakGain, now + fadeOutStart);
         gain.gain.exponentialRampToValueAtTime(0.0001, now + playDur);
 
         src.connect(gain);
         gain.connect(getSfxDestination() || ctx.destination);
-        src.start(now, sample.startSec, playDur + 0.01);
+        src.start(now, startSec, playDur + 0.01);
         src.stop(now + playDur + 0.02);
     }
 
@@ -186,7 +232,7 @@
         }
     }
 
-    function playFeedback(type = 'tap') {
+    function playFeedback(type = 'tap', notifyIfMissing = false) {
         const a = settings.audio;
         if (type === 'key' && !a.keySound) return;
         if (type === 'tap' && !a.tapSound) return;
@@ -212,7 +258,11 @@
             playDecodedSample(cached, styleKey, isKey, userVol);
         } else {
             loadSfxSample(styleKey).then((sample) => {
-                if (sample) playDecodedSample(sample, styleKey, isKey, userVol);
+                if (sample) {
+                    playDecodedSample(sample, styleKey, isKey, userVol);
+                } else if (notifyIfMissing && window.toastr && toastr.warning) {
+                    toastr.warning(`sounds/${SOUND_MAP[styleKey]} 파일을 불러오지 못했습니다.`, 'STrawberry');
+                }
             });
         }
     }
@@ -395,8 +445,8 @@
         modeEl.value = a.mode;
         styleEl.value = VALID_STYLES.includes(a.style) ? a.style : 'pebble';
 
-        modeEl.addEventListener('change', () => { settings.audio.mode = modeEl.value; saveSettings(); playFeedback('tap'); });
-        styleEl.addEventListener('change', () => { settings.audio.style = styleEl.value; saveSettings(); playFeedback('key'); });
+        modeEl.addEventListener('change', () => { settings.audio.mode = modeEl.value; saveSettings(); playFeedback('tap', true); });
+        styleEl.addEventListener('change', () => { settings.audio.style = styleEl.value; saveSettings(); playFeedback('key', true); });
         volEl.addEventListener('input', () => {
             settings.audio.volume = parseFloat(volEl.value);
             volText.textContent = Math.round(settings.audio.volume * 100) + '%';
@@ -405,31 +455,4 @@
         keyEl.addEventListener('change', () => { settings.audio.keySound = keyEl.checked; saveSettings(); });
         tapEl.addEventListener('change', () => { settings.audio.tapSound = tapEl.checked; saveSettings(); });
 
-        document.getElementById('sb_test_key').addEventListener('click', (e) => {
-            e.stopPropagation();
-            playFeedback('key');
-        });
-        document.getElementById('sb_test_tap').addEventListener('click', (e) => {
-            e.stopPropagation();
-            playFeedback('tap');
-        });
-        document.getElementById('sb_app_reload').addEventListener('click', (e) => {
-            e.stopPropagation();
-            reloadApp(false);
-        });
-        document.getElementById('sb_app_reload_cache').addEventListener('click', (e) => {
-            e.stopPropagation();
-            reloadApp(true);
-        });
-    }
-
-    jQuery(() => {
-        bindEvents();
-        registerSlashCommands();
-        addSettingsUI();
-        setTimeout(() => {
-            registerSlashCommands();
-            addSettingsUI();
-        }, 1500);
-    });
-})();
+        document.getElementById('sb_test_key').addEventListener('click
