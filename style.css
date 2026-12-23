@@ -1,21 +1,93 @@
 #strawberry_settings_panel .st-section {
-    border: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.15));
-    border-radius: 8px;
-    padding: 8px 10px;
+    border: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.25));
+    border-radius: 10px;
+    padding: 12px;
     margin-bottom: 10px;
-    background: rgba(0, 0, 0, 0.12);
+    background: rgba(0, 0, 0, 0.05);
+    box-sizing: border-box;
+}
+
+#strawberry_settings_panel .st-section:last-child {
+    margin-bottom: 0;
 }
 
 #strawberry_settings_panel .st-section-title {
-    font-weight: bold;
+    font-weight: 700;
     font-size: 0.95em;
-    margin-bottom: 8px;
-    opacity: 0.95;
+    margin-bottom: 10px;
+    display: flex;
+    align-items: center;
+    gap: 6px;
 }
 
+#strawberry_settings_panel .st-field {
+    display: block;
+    margin-bottom: 10px;
+    font-size: 0.9em;
+}
+
+#strawberry_settings_panel .st-field select.text_pole {
+    width: 100%;
+    margin-top: 4px;
+    box-sizing: border-box;
+}
+
+#strawberry_settings_panel .st-field input[type="range"] {
+    width: 100%;
+    margin-top: 6px;
+}
+
+#strawberry_settings_panel .checkbox_label {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin-bottom: 6px;
+    font-size: 0.9em;
+}
+
+/* 가로 2열 버튼 (타건 테스트 / 클릭 테스트) */
 #strawberry_settings_panel .st-btn-row {
     display: flex;
+    gap: 8px;
+    margin-top: 10px;
+    width: 100%;
+    box-sizing: border-box;
+}
+
+/* 세로 전체 너비 버튼 (앱 새로고침 / 캐시 삭제 후 새로고침) */
+#strawberry_settings_panel .st-btn-stack {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin-top: 10px;
+    width: 100%;
+    box-sizing: border-box;
+}
+
+/* 테마 영향으로 버튼 글자가 세로로 깨지는 현상 방지 */
+#strawberry_settings_panel .menu_button {
+    display: inline-flex !important;
+    align-items: center !important;
+    justify-content: center !important;
     gap: 6px;
-    flex-wrap: wrap;
-    margin-top: 6px;
+    min-height: 36px !important;
+    padding: 8px 12px !important;
+    margin: 0 !important;
+    white-space: nowrap !important;
+    word-break: keep-all !important;
+    writing-mode: horizontal-tb !important;
+    line-height: 1.2 !important;
+    border-radius: 8px !important;
+    box-sizing: border-box !important;
+    font-size: 0.9em !important;
+}
+
+#strawberry_settings_panel .st-btn-row .menu_button {
+    flex: 1 1 0 !important;
+    width: auto !important;
+    min-width: 0 !important;
+}
+
+#strawberry_settings_panel .st-btn-stack .menu_button {
+    width: 100% !important;
 }
