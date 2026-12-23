@@ -252,14 +252,17 @@
         const cached = sfxSampleCache.get(styleKey);
         if (cached) {
             playDecodedSample(cached, styleKey, isKey, userVol);
-        } else {
+        } else if (notifyIfMissing) {
             loadSfxSample(styleKey).then((sample) => {
                 if (sample) {
                     playDecodedSample(sample, styleKey, isKey, userVol);
-                } else if (notifyIfMissing && window.toastr && toastr.warning) {
+                } else if (window.toastr && toastr.warning) {
                     toastr.warning(`sounds/${SOUND_MAP[styleKey]} 파일을 불러오지 못했습니다.`, 'STrawberry');
                 }
             });
+        } else {
+            // 일반 입력/클릭 중에는 로드만 해두고 뒤늦게 재생하지 않음
+            loadSfxSample(styleKey);
         }
     }
 
@@ -352,10 +355,17 @@
         if (window.__strawberryAsmrBound) return;
         window.__strawberryAsmrBound = true;
 
+        const TEXT_INPUT_TYPES = new Set(['text', 'search', 'password', 'email', 'url', 'tel', 'number']);
         let lastTypeTs = 0;
+
         document.addEventListener('input', (e) => {
+            if (!e.isTrusted) return; // 스크립트/확장이 발생시킨 자동 이벤트 무시
             const t = e.target;
-            if (!t || (t.tagName !== 'INPUT' && t.tagName !== 'TEXTAREA')) return;
+            if (!t) return;
+            const isTextarea = t.tagName === 'TEXTAREA';
+            const isTextInput = t.tagName === 'INPUT' && TEXT_INPUT_TYPES.has((t.type || 'text').toLowerCase());
+            if (!isTextarea && !isTextInput) return;
+
             const now = Date.now();
             if (now - lastTypeTs < 45) return;
             lastTypeTs = now;
@@ -363,6 +373,7 @@
         }, { passive: true });
 
         document.addEventListener('click', (e) => {
+            if (!e.isTrusted) return; // 자동 .click() 호출 무시
             if (e.target && e.target.closest('button, a, .menu_button, .fa-solid, .interactable, .inline-drawer-toggle')) {
                 if (e.target.closest('#sb_test_key, #sb_test_tap')) return;
                 playFeedback('tap');
