@@ -8,33 +8,12 @@
             volume: 0.6,
             style: 'soft', // soft | water | mechanical
         },
-        qrSnippets: [
-            {
-                id: 'preset_asmr',
-                name: 'ASMR 모드 켜기',
-                type: 'slash',
-                code: '/sb-mode asmr',
-            },
-            {
-                id: 'preset_vibrate',
-                name: '진동 모드 켜기',
-                type: 'slash',
-                code: '/sb-mode vibrate',
-            },
-            {
-                id: 'preset_silent',
-                name: '무음 모드 켜기',
-                type: 'slash',
-                code: '/sb-mode silent',
-            },
-        ],
     };
 
     function deepMerge(target, source) {
         const out = Object.assign({}, target);
         if (!source || typeof source !== 'object') return out;
         out.audio = Object.assign({}, target.audio, source.audio || {});
-        out.qrSnippets = Array.isArray(source.qrSnippets) ? source.qrSnippets : target.qrSnippets;
         return out;
     }
 
@@ -58,9 +37,10 @@
     let settings = loadSettings();
     let audioCtx = null;
 
-    // 외부(QR, 콘솔 등)에서 호출할 수 있는 공용 API
+    // 외부(콘솔, 다른 스크립트 등)에서 호출할 수 있는 공용 API
     window.STrawberry = {
         getSettings: () => settings,
+        toggleSettings: toggleSettingsPanel,
         setMode: (mode) => {
             if (!['asmr', 'vibrate', 'silent'].includes(mode)) return;
             settings.audio.mode = mode;
@@ -158,7 +138,6 @@
         } catch (e) {}
     }
 
-    // 실리태번 기본 Slash Command / QR 연동
     function getContextSafe() {
         try {
             if (window.SillyTavern && typeof window.SillyTavern.getContext === 'function') {
@@ -168,84 +147,55 @@
         return null;
     }
 
-    async function runSnippet(snippet) {
-        if (!snippet || !snippet.code) return;
-        const code = snippet.code.trim();
+    // QR에서 호출 시 확장 탭을 열고 🍓STrawberry Settings 창을 토글
+    function toggleSettingsPanel() {
+        addSettingsUI();
+        const panel = document.getElementById('strawberry_settings_panel');
+        if (!panel) {
+            window.STrawberry.toast('설정창을 찾을 수 없습니다.');
+            return;
+        }
 
-        if (snippet.type === 'js') {
-            try {
-                const fn = new Function('STrawberry', 'context', code);
-                await fn(window.STrawberry, getContextSafe());
-                window.STrawberry.toast(`실행 완료: ${snippet.name}`);
-            } catch (e) {
-                window.STrawberry.toast(`JS 오류: ${e.message}`);
+        const extDrawer = document.getElementById('rm_extensions_block');
+        const extButton = document.getElementById('extensions-settings-button');
+        const extToggle = extButton ? extButton.querySelector('.drawer-toggle') : null;
+        const extIsOpen = extDrawer && extDrawer.classList.contains('openDrawer');
+
+        const header = panel.querySelector('.inline-drawer-toggle');
+        const content = panel.querySelector('.inline-drawer-content');
+        const isPanelOpen = content && content.style.display !== 'none' && content.offsetParent !== null;
+
+        if (!extIsOpen && extToggle) {
+            extToggle.click();
+        }
+
+        setTimeout(() => {
+            if (!isPanelOpen && header && content && content.style.display === 'none') {
+                header.click();
+            } else if (extIsOpen && isPanelOpen && header) {
+                header.click();
             }
-            return;
-        }
-
-        // slash / STscript 실행
-        const ctx = getContextSafe();
-        if (code.startsWith('/sb-mode ')) {
-            const mode = code.replace('/sb-mode ', '').trim();
-            window.STrawberry.setMode(mode);
-            window.STrawberry.toast(`모드 변경: ${mode}`);
-            return;
-        }
-        if (code.startsWith('/sb-play')) {
-            const type = code.replace('/sb-play', '').trim() || 'tap';
-            window.STrawberry.play(type);
-            return;
-        }
-
-        if (ctx && typeof ctx.executeSlashCommandsWithOptions === 'function') {
-            await ctx.executeSlashCommandsWithOptions(code);
-        } else if (ctx && typeof ctx.executeSlashCommands === 'function') {
-            await ctx.executeSlashCommands(code);
-        } else {
-            window.STrawberry.toast('슬래시 명령어 실행기를 찾을 수 없습니다. QR 버튼에 직접 붙여넣어 주세요.');
-        }
-    }
-
-    // 실리태번 기본 QR(Quick Reply) 세트에 직접 추가 시도
-    async function addToSillyTavernQR(snippet) {
-        const label = (snippet.name || 'STrawberry').trim();
-        const message = snippet.type === 'js'
-            ? `/echo JS 스니펫은 STrawberry 설정에서 실행하세요`
-            : snippet.code.trim();
-
-        const ctx = getContextSafe();
-        const safeLabel = label.replace(/\|/g, ' ');
-        const qrApi = window.quickReplyApi;
-
-        try {
-            if (qrApi && typeof qrApi.createQuickReply === 'function') {
-                await qrApi.createQuickReply(undefined, safeLabel, { message });
-                window.STrawberry.toast(`QR 추가됨: ${safeLabel}`);
-                return;
+            if (!isPanelOpen) {
+                panel.scrollIntoView({ behavior: 'smooth', block: 'center' });
             }
-        } catch (e) {}
-
-        // fallback: QR 생성용 슬래시 명령어 실행
-        if (ctx && typeof ctx.executeSlashCommands === 'function') {
-            const escaped = message.replace(/"/g, '\\"');
-            await ctx.executeSlashCommands(`/qr-create label="${safeLabel}" ${escaped}`);
-            window.STrawberry.toast(`QR 생성 명령 전송: ${safeLabel}`);
-            return;
-        }
-
-        // 최종 fallback: 클립보드 복사
-        try {
-            await navigator.clipboard.writeText(message);
-            window.STrawberry.toast('코드를 복사했습니다. QR 메뉴에서 직접 붙여넣어 주세요.');
-        } catch (e) {
-            window.STrawberry.toast('직접 QR에 붙여넣어 주세요: ' + message);
-        }
+        }, extIsOpen ? 0 : 120);
     }
 
     function registerSlashCommands() {
         const ctx = getContextSafe();
         if (!ctx || typeof ctx.registerSlashCommand !== 'function') return;
         try {
+            ctx.registerSlashCommand(
+                'sb-settings',
+                () => {
+                    toggleSettingsPanel();
+                    return '';
+                },
+                ['strawberry'],
+                '🍓STrawberry Settings 창을 열거나 닫습니다.',
+                true,
+                true
+            );
             ctx.registerSlashCommand(
                 'sb-mode',
                 (args, value) => {
@@ -289,54 +239,6 @@
                 playFeedback('tap');
             }
         }, true);
-    }
-
-    function renderQrList() {
-        const listEl = document.getElementById('sb_qr_list');
-        if (!listEl) return;
-        listEl.innerHTML = '';
-
-        settings.qrSnippets.forEach((item, idx) => {
-            const row = document.createElement('div');
-            row.className = 'st-qr-item';
-
-            const name = document.createElement('span');
-            name.className = 'st-qr-item-name';
-            name.textContent = `[${item.type.toUpperCase()}] ${item.name}`;
-
-            const actions = document.createElement('div');
-            actions.style.display = 'flex';
-            actions.style.gap = '4px';
-
-            const runBtn = document.createElement('button');
-            runBtn.className = 'menu_button';
-            runBtn.type = 'button';
-            runBtn.textContent = '실행';
-            runBtn.addEventListener('click', () => runSnippet(item));
-
-            const qrBtn = document.createElement('button');
-            qrBtn.className = 'menu_button';
-            qrBtn.type = 'button';
-            qrBtn.textContent = 'QR추가';
-            qrBtn.addEventListener('click', () => addToSillyTavernQR(item));
-
-            const delBtn = document.createElement('button');
-            delBtn.className = 'menu_button';
-            delBtn.type = 'button';
-            delBtn.textContent = '삭제';
-            delBtn.addEventListener('click', () => {
-                settings.qrSnippets.splice(idx, 1);
-                saveSettings();
-                renderQrList();
-            });
-
-            actions.appendChild(runBtn);
-            actions.appendChild(qrBtn);
-            actions.appendChild(delBtn);
-            row.appendChild(name);
-            row.appendChild(actions);
-            listEl.appendChild(row);
-        });
     }
 
     function addSettingsUI() {
@@ -389,22 +291,6 @@
                     </div>
                 </div>
 
-                <!-- 섹션 2: QR(Quick Reply) 코드 추가 & 연동 -->
-                <div class="st-section" data-module="qr">
-                    <div class="st-section-title">⚡ QR(Quick Reply) 코드 추가</div>
-                    <input id="sb_qr_name" class="text_pole" type="text" placeholder="QR 버튼 이름" style="margin-bottom:6px;">
-                    <select id="sb_qr_type" class="text_pole" style="margin-bottom:6px;">
-                        <option value="slash">STscript / 슬래시 명령어</option>
-                        <option value="js">JavaScript 코드 (설정창에서 실행)</option>
-                    </select>
-                    <textarea id="sb_qr_code" class="text_pole st-code-box" placeholder="예: /sb-mode vibrate 또는 /echo 안녕!"></textarea>
-                    <div class="st-btn-row">
-                        <button id="sb_qr_save" class="menu_button" type="button">목록에 저장</button>
-                        <button id="sb_qr_push" class="menu_button" type="button">바로 QR에 추가</button>
-                    </div>
-                    <div id="sb_qr_list" style="margin-top:8px;"></div>
-                </div>
-
                 <!-- 새 기능은 여기에 .st-section 블록을 추가해 확장할 수 있습니다 -->
             </div>
         </div>`;
@@ -439,41 +325,6 @@
             e.stopPropagation();
             playFeedback('tap');
         });
-
-        // QR 코드 저장 / 바로 추가
-        document.getElementById('sb_qr_save').addEventListener('click', () => {
-            const name = document.getElementById('sb_qr_name').value.trim();
-            const type = document.getElementById('sb_qr_type').value;
-            const code = document.getElementById('sb_qr_code').value.trim();
-            if (!name || !code) {
-                window.STrawberry.toast('이름과 코드를 모두 입력해 주세요.');
-                return;
-            }
-            settings.qrSnippets.push({
-                id: 'qr_' + Date.now(),
-                name,
-                type,
-                code,
-            });
-            saveSettings();
-            renderQrList();
-            document.getElementById('sb_qr_name').value = '';
-            document.getElementById('sb_qr_code').value = '';
-            window.STrawberry.toast(`저장됨: ${name}`);
-        });
-
-        document.getElementById('sb_qr_push').addEventListener('click', async () => {
-            const name = document.getElementById('sb_qr_name').value.trim();
-            const type = document.getElementById('sb_qr_type').value;
-            const code = document.getElementById('sb_qr_code').value.trim();
-            if (!name || !code) {
-                window.STrawberry.toast('이름과 코드를 모두 입력해 주세요.');
-                return;
-            }
-            await addToSillyTavernQR({ name, type, code });
-        });
-
-        renderQrList();
     }
 
     jQuery(() => {
