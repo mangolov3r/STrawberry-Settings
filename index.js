@@ -1,12 +1,29 @@
 (function () {
     const STORAGE_KEY = 'strawberry_settings_v1';
-    const VALID_STYLES = ['pebble', 'honey', 'wood', 'paper', 'rain', 'silent_red'];
+    const SFX_BASE_URL = new URL('./sounds/', import.meta.url).href;
+
+    const SOUND_MAP = {
+        pebble: 'pebble.mp3',
+        wood: 'wood.mp3',
+        pencil: 'pencil.mp3',
+        waterdrop: 'waterdrop.mp3',
+    };
+    const VALID_STYLES = ['pebble', 'wood', 'pencil', 'waterdrop'];
+
+    // 음원이 긴 녹음본일 때 타자/클릭 1회당 최대 재생 길이(초)
+    const MAX_CLIP_DUR = {
+        pebble: { key: 0.14, tap: 0.09 },
+        wood: { key: 0.14, tap: 0.09 },
+        pencil: { key: 0.16, tap: 0.10 },
+        waterdrop: { key: 0.22, tap: 0.14 },
+    };
+
     const defaults = {
         audio: {
             mode: 'asmr', // asmr | vibrate | silent
             keySound: true,
             tapSound: true,
-            volume: 0.7,
+            volume: 0.75,
             style: 'pebble',
         },
     };
@@ -15,9 +32,7 @@
         const out = Object.assign({}, target);
         if (!source || typeof source !== 'object') return out;
         out.audio = Object.assign({}, target.audio, source.audio || {});
-        if (!VALID_STYLES.includes(out.audio.style)) {
-            out.audio.style = 'pebble';
-        }
+        if (!VALID_STYLES.includes(out.audio.style)) out.audio.style = 'pebble';
         return out;
     }
 
@@ -40,8 +55,167 @@
 
     let settings = loadSettings();
     let audioCtx = null;
-    let noiseBuffer = null;
-    let testKeyIndex = 0;
+    let sfxLimiterNode = null;
+    let sfxPreloadedAll = false;
+    const sfxSampleCache = new Map();
+    const sfxLoadingMap = new Map();
+
+    function getAudioCtx() {
+        const AC = window.AudioContext || window.webkitAudioContext;
+        if (!AC) return null;
+        if (!audioCtx) audioCtx = new AC();
+        if (audioCtx.state === 'suspended') {
+            audioCtx.resume().catch(() => {});
+        }
+        return audioCtx;
+    }
+
+    function getSfxDestination() {
+        const ctx = getAudioCtx();
+        if (!ctx) return null;
+        if (!sfxLimiterNode || sfxLimiterNode.context !== ctx) {
+            sfxLimiterNode = ctx.createDynamicsCompressor();
+            sfxLimiterNode.threshold.setValueAtTime(-14, ctx.currentTime);
+            sfxLimiterNode.knee.setValueAtTime(12, ctx.currentTime);
+            sfxLimiterNode.ratio.setValueAtTime(8, ctx.currentTime);
+            sfxLimiterNode.attack.setValueAtTime(0.003, ctx.currentTime);
+            sfxLimiterNode.release.setValueAtTime(0.12, ctx.currentTime);
+            sfxLimiterNode.connect(ctx.destination);
+        }
+        return sfxLimiterNode;
+    }
+
+    // 앞쪽 무음 자동 제거 + RMS 볼륨 평준화
+    function analyzeAudioSample(buffer) {
+        const data = buffer.getChannelData(0);
+        const sr = buffer.sampleRate;
+        let firstIdx = -1;
+        let lastIdx = data.length - 1;
+        let peak = 0;
+
+        for (let i = 0; i < data.length; i++) {
+            const a = Math.abs(data[i]);
+            if (a > peak) peak = a;
+            if (firstIdx < 0 && a > 0.01) firstIdx = i;
+            if (a > 0.006) lastIdx = i;
+        }
+        if (firstIdx < 0) firstIdx = 0;
+
+        const startSec = Math.max(0, firstIdx / sr - 0.004);
+        const endSec = Math.min(buffer.duration, lastIdx / sr + 0.04);
+        const fullDurSec = Math.max(0.05, endSec - startSec);
+
+        // RMS 계산은 앞쪽 1초 이내 활성 구간만 기준으로 측정
+        const rmsEnd = Math.min(lastIdx, firstIdx + sr);
+        let sumSq = 0;
+        const count = Math.max(1, rmsEnd - firstIdx);
+        for (let i = firstIdx; i <= rmsEnd; i++) {
+            sumSq += data[i] * data[i];
+        }
+        const rms = Math.sqrt(sumSq / count) || 0.04;
+        const targetRms = 0.095;
+        const maxSafeGain = peak > 0 ? 0.9 / peak : 1.4;
+        const gainVal = Math.min(1.6, Math.min(maxSafeGain, Math.max(0.2, targetRms / rms)));
+
+        return { buffer, startSec, fullDurSec, gainVal };
+    }
+
+    async function loadSfxSample(styleKey) {
+        const fileName = SOUND_MAP[styleKey];
+        if (!fileName) return null;
+        if (sfxSampleCache.has(styleKey)) return sfxSampleCache.get(styleKey);
+        if (sfxLoadingMap.has(styleKey)) return sfxLoadingMap.get(styleKey);
+
+        const p = (async () => {
+            try {
+                const ctx = getAudioCtx();
+                if (!ctx) return null;
+                const res = await fetch(`${SFX_BASE_URL}${fileName}`);
+                if (!res.ok) return null;
+                const arr = await res.arrayBuffer();
+                const decoded = await ctx.decodeAudioData(arr);
+                const analyzed = analyzeAudioSample(decoded);
+                sfxSampleCache.set(styleKey, analyzed);
+                return analyzed;
+            } catch {
+                return null;
+            } finally {
+                sfxLoadingMap.delete(styleKey);
+            }
+        })();
+        sfxLoadingMap.set(styleKey, p);
+        return p;
+    }
+
+    function playDecodedSample(sample, styleKey, isKey, userVol) {
+        const ctx = getAudioCtx();
+        if (!sample || !ctx) return;
+
+        const now = ctx.currentTime;
+        const limits = MAX_CLIP_DUR[styleKey] || { key: 0.15, tap: 0.1 };
+        const maxDur = isKey ? limits.key : limits.tap;
+        const playDur = Math.min(sample.fullDurSec, maxDur);
+
+        const src = ctx.createBufferSource();
+        src.buffer = sample.buffer;
+        // 자연스러운 미세 음높이 변조 (클릭은 살짝 높게)
+        src.playbackRate.value = isKey
+            ? 0.96 + Math.random() * 0.08
+            : 1.06 + Math.random() * 0.04;
+
+        const gain = ctx.createGain();
+        const peakGain = sample.gainVal * userVol * (isKey ? 1.0 : 0.78);
+        const fadeOutStart = Math.max(0.015, playDur - 0.035);
+
+        gain.gain.setValueAtTime(0.0001, now);
+        gain.gain.linearRampToValueAtTime(peakGain, now + 0.004);
+        gain.gain.setValueAtTime(peakGain, now + fadeOutStart);
+        gain.gain.exponentialRampToValueAtTime(0.0001, now + playDur);
+
+        src.connect(gain);
+        gain.connect(getSfxDestination() || ctx.destination);
+        src.start(now, sample.startSec, playDur + 0.01);
+        src.stop(now + playDur + 0.02);
+    }
+
+    function doVibrate(ms) {
+        if (window.STAndroid && window.STAndroid.vibrate) {
+            window.STAndroid.vibrate(ms);
+        } else if (navigator.vibrate) {
+            navigator.vibrate(ms);
+        }
+    }
+
+    function playFeedback(type = 'tap') {
+        const a = settings.audio;
+        if (type === 'key' && !a.keySound) return;
+        if (type === 'tap' && !a.tapSound) return;
+        if (a.mode === 'silent') return;
+
+        if (a.mode === 'vibrate') {
+            doVibrate(type === 'key' ? 12 : 16);
+            return;
+        }
+
+        if (!getAudioCtx()) return;
+        if (!sfxPreloadedAll) {
+            sfxPreloadedAll = true;
+            VALID_STYLES.forEach((k) => loadSfxSample(k));
+        }
+
+        const isKey = type === 'key';
+        const styleKey = VALID_STYLES.includes(a.style) ? a.style : 'pebble';
+        const userVol = Math.max(0.05, Math.min(1.5, Number(a.volume) || 0.75));
+
+        const cached = sfxSampleCache.get(styleKey);
+        if (cached) {
+            playDecodedSample(cached, styleKey, isKey, userVol);
+        } else {
+            loadSfxSample(styleKey).then((sample) => {
+                if (sample) playDecodedSample(sample, styleKey, isKey, userVol);
+            });
+        }
+    }
 
     function reloadApp(clearCache = false) {
         if (window.STAndroid && typeof window.STAndroid.reloadApp === 'function') {
@@ -62,180 +236,12 @@
             const el = document.getElementById('sb_asmr_mode');
             if (el) el.value = mode;
         },
-        play: (type = 'tap', keyName = '') => playFeedback(type, keyName),
+        play: (type = 'tap') => playFeedback(type),
         toast: (msg) => {
             if (window.toastr && toastr.info) toastr.info(msg, 'STrawberry');
             else console.log('[STrawberry]', msg);
         },
     };
-
-    function ensureCtx() {
-        if (!audioCtx) {
-            const AC = window.AudioContext || window.webkitAudioContext;
-            if (AC) audioCtx = new AC();
-        }
-        if (audioCtx && audioCtx.state === 'suspended') {
-            audioCtx.resume().catch(() => {});
-        }
-        if (audioCtx && !noiseBuffer) {
-            // 부드러운 핑크/브라운 혼합 노이즈 버퍼 (자연스러운 마찰감·공기감)
-            const length = Math.floor(audioCtx.sampleRate * 0.4);
-            const buffer = audioCtx.createBuffer(1, length, audioCtx.sampleRate);
-            const data = buffer.getChannelData(0);
-            let b0 = 0, b1 = 0, b2 = 0, b3 = 0;
-            for (let i = 0; i < length; i++) {
-                const white = Math.random() * 2 - 1;
-                b0 = 0.997 * b0 + white * 0.029;
-                b1 = 0.985 * b1 + white * 0.032;
-                b2 = 0.950 * b2 + white * 0.048;
-                b3 = 0.850 * b3 + white * 0.08;
-                data[i] = (b0 + b1 + b2 + b3 + white * 0.14) * 1.45;
-            }
-            noiseBuffer = buffer;
-        }
-    }
-
-    function doVibrate(ms) {
-        if (window.STAndroid && window.STAndroid.vibrate) {
-            window.STAndroid.vibrate(ms);
-        } else if (navigator.vibrate) {
-            navigator.vibrate(ms);
-        }
-    }
-
-    // 노이즈 버스트 (표면 질감, 키캡 마찰, 종이 사각거림)
-    function playNoise(now, duration, filterType, freqStart, freqEnd, q, gainPeak, attack = 0.002) {
-        if (!audioCtx || !noiseBuffer) return;
-        const src = audioCtx.createBufferSource();
-        src.buffer = noiseBuffer;
-
-        const filter = audioCtx.createBiquadFilter();
-        filter.type = filterType;
-        filter.Q.setValueAtTime(q, now);
-        filter.frequency.setValueAtTime(freqStart, now);
-        if (freqEnd && freqEnd !== freqStart) {
-            filter.frequency.exponentialRampToValueAtTime(Math.max(40, freqEnd), now + duration);
-        }
-
-        const gain = audioCtx.createGain();
-        gain.gain.setValueAtTime(0.0001, now);
-        gain.gain.linearRampToValueAtTime(gainPeak, now + attack);
-        gain.gain.exponentialRampToValueAtTime(0.0001, now + duration);
-
-        src.connect(filter);
-        filter.connect(gain);
-        gain.connect(audioCtx.destination);
-        const offset = Math.random() * 0.18;
-        src.start(now, offset, duration + 0.02);
-        src.stop(now + duration + 0.03);
-    }
-
-    // 바디 공명 톤 (조약돌·우드·꿀 키보드 울림)
-    function playTone(now, duration, waveType, freqStart, freqEnd, gainPeak, attack = 0.002) {
-        if (!audioCtx) return;
-        const osc = audioCtx.createOscillator();
-        osc.type = waveType;
-        osc.frequency.setValueAtTime(freqStart, now);
-        osc.frequency.exponentialRampToValueAtTime(Math.max(30, freqEnd), now + duration);
-
-        const gain = audioCtx.createGain();
-        gain.gain.setValueAtTime(0.0001, now);
-        gain.gain.linearRampToValueAtTime(gainPeak, now + attack);
-        gain.gain.exponentialRampToValueAtTime(0.0001, now + duration);
-
-        osc.connect(gain);
-        gain.connect(audioCtx.destination);
-        osc.start(now);
-        osc.stop(now + duration + 0.015);
-    }
-
-    function playFeedback(type, keyName = '') {
-        const a = settings.audio;
-        if (type === 'key' && !a.keySound) return;
-        if (type === 'tap' && !a.tapSound) return;
-        if (a.mode === 'silent') return;
-
-        if (a.mode === 'vibrate') {
-            if (type === 'key') {
-                doVibrate(keyName === 'Enter' ? 18 : keyName === ' ' ? 15 : 10);
-            } else {
-                doVibrate(14);
-            }
-            return;
-        }
-
-        try {
-            ensureCtx();
-            if (!audioCtx) return;
-
-            const now = audioCtx.currentTime;
-            const vol = Math.max(0.01, Math.min(1, Number(a.volume) || 0.7));
-            const rand = 0.91 + Math.random() * 0.18;
-            const vRand = 0.86 + Math.random() * 0.24;
-            const style = VALID_STYLES.includes(a.style) ? a.style : 'pebble';
-
-            // 특수 키 음높이·무게감 차이
-            let pMul = 1.0;
-            let bodyBoost = 1.0;
-            if (type === 'key') {
-                if (keyName === ' ' || keyName === 'Space') {
-                    pMul = 0.76;
-                    bodyBoost = 1.25;
-                } else if (keyName === 'Enter') {
-                    pMul = 0.88;
-                    bodyBoost = 1.28;
-                } else if (keyName === 'Backspace') {
-                    pMul = 1.15;
-                    bodyBoost = 0.9;
-                }
-            }
-            const p = rand * pMul;
-            const isTap = type === 'tap';
-            const tapScale = isTap ? 0.72 : 1.0;
-
-            if (style === 'pebble') {
-                // 조약돌 타건: 단단한 바디 울림 + 또렷한 조약돌 스냅 + 짧은 반향
-                playTone(now, 0.048, 'sine', 290 * p, 95 * pMul, 0.24 * vol * bodyBoost * vRand * tapScale, 0.0015);
-                playTone(now, 0.022, 'triangle', 560 * p, 240 * pMul, 0.10 * vol * vRand * tapScale, 0.001);
-                playNoise(now, 0.024, 'bandpass', 2100 * p, 900, 2.4, 0.26 * vol * vRand * tapScale, 0.0015);
-                if (!isTap) {
-                    playNoise(now + 0.026, 0.016, 'bandpass', 1500 * p, 700, 1.8, 0.07 * vol, 0.002);
-                }
-            } else if (style === 'honey') {
-                // 꿀 키보드: 쫀득·크리미한 저음 바디 + 부드러운 점착 릴리즈
-                playTone(now, 0.068, 'sine', 165 * p, 56 * pMul, 0.29 * vol * bodyBoost * vRand * tapScale, 0.004);
-                playTone(now + 0.004, 0.045, 'triangle', 260 * p, 88 * pMul, 0.11 * vol * vRand * tapScale, 0.004);
-                playNoise(now, 0.036, 'lowpass', 880 * p, 280, 1.1, 0.22 * vol * vRand * tapScale, 0.004);
-                if (!isTap) {
-                    // 키에서 손이 떨어질 때의 쫀득한 잔향
-                    playNoise(now + 0.032, 0.022, 'bandpass', 1150 * p, 520, 1.5, 0.09 * vol, 0.004);
-                }
-            } else if (style === 'wood') {
-                // 우드 키보드: 따뜻한 중저음 목재 공명 + 매트한 나무 탭
-                playTone(now, 0.058, 'triangle', 215 * p, 78 * pMul, 0.25 * vol * bodyBoost * vRand * tapScale, 0.0025);
-                playTone(now, 0.036, 'sine', 430 * p, 190 * pMul, 0.11 * vol * vRand * tapScale, 0.002);
-                playNoise(now, 0.026, 'bandpass', 980 * p, 420, 1.9, 0.22 * vol * vRand * tapScale, 0.002);
-                if (!isTap) {
-                    playNoise(now + 0.022, 0.015, 'lowpass', 640 * p, 260, 0.9, 0.08 * vol, 0.002);
-                }
-            } else if (style === 'paper') {
-                // 종이에 쓰는 소리: 연필·만년필 사각거림 (길고 부드러운 마찰)
-                const dur = isTap ? 0.052 : 0.082;
-                playNoise(now, dur, 'bandpass', 1950 * p, 1150 * p, 1.2, 0.26 * vol * vRand * tapScale, 0.008);
-                playNoise(now + 0.01, dur * 0.75, 'highpass', 3200 * p, 2100 * p, 0.8, 0.09 * vol * tapScale, 0.008);
-                playTone(now, 0.028, 'sine', 140 * p, 70, 0.045 * vol * bodyBoost * tapScale, 0.004);
-            } else if (style === 'rain') {
-                // 빗방울 톡톡: 맑고 포근한 작은 수면 방울
-                playTone(now, 0.082, 'sine', 460 * p, 840 * p, 0.18 * vol * vRand * tapScale, 0.005);
-                playTone(now + 0.008, 0.045, 'sine', 690 * p, 520 * p, 0.05 * vol * tapScale, 0.005);
-                playNoise(now, 0.022, 'bandpass', 2400 * p, 1100, 2.6, 0.08 * vol * tapScale, 0.003);
-            } else if (style === 'silent_red') {
-                // 저소음 적축: 솜·흡음재로 감싼 조용하고 폭신한 타건
-                playTone(now, 0.042, 'sine', 135 * p, 52 * pMul, 0.16 * vol * bodyBoost * vRand * tapScale, 0.005);
-                playNoise(now, 0.026, 'lowpass', 580 * p, 220, 0.7, 0.14 * vol * vRand * tapScale, 0.005);
-            }
-        } catch (e) {}
-    }
 
     function getContextSafe() {
         try {
@@ -249,10 +255,7 @@
     function toggleSettingsPanel() {
         addSettingsUI();
         const panel = document.getElementById('strawberry_settings_panel');
-        if (!panel) {
-            window.STrawberry.toast('설정창을 찾을 수 없습니다.');
-            return;
-        }
+        if (!panel) return;
 
         const extDrawer = document.getElementById('rm_extensions_block');
         const extButton = document.getElementById('extensions-settings-button');
@@ -263,9 +266,7 @@
         const content = panel.querySelector('.inline-drawer-content');
         const isPanelOpen = content && content.style.display !== 'none' && content.offsetParent !== null;
 
-        if (!extIsOpen && extToggle) {
-            extToggle.click();
-        }
+        if (!extIsOpen && extToggle) extToggle.click();
 
         setTimeout(() => {
             if (!isPanelOpen && header && content && content.style.display === 'none') {
@@ -283,56 +284,21 @@
         const ctx = getContextSafe();
         if (!ctx || typeof ctx.registerSlashCommand !== 'function') return;
         try {
-            ctx.registerSlashCommand(
-                'sb-settings',
-                () => {
-                    toggleSettingsPanel();
-                    return '';
-                },
-                ['strawberry'],
-                '🍓STrawberry Settings 창을 열거나 닫습니다.',
-                true,
-                true
-            );
-            ctx.registerSlashCommand(
-                'sb-reload',
-                (args, value) => {
-                    const clear = String(value || args || '').trim().toLowerCase() === 'cache';
-                    reloadApp(clear);
-                    return '';
-                },
-                [],
-                'STrawberry 앱을 새로고침합니다. (/sb-reload cache 시 캐시 삭제 후 새로고침)',
-                true,
-                true
-            );
-            ctx.registerSlashCommand(
-                'sb-mode',
-                (args, value) => {
-                    const mode = String(value || args || '').trim().toLowerCase();
-                    if (!['asmr', 'vibrate', 'silent'].includes(mode)) {
-                        return '사용법: /sb-mode asmr | vibrate | silent';
-                    }
-                    window.STrawberry.setMode(mode);
-                    return `STrawberry 모드 → ${mode}`;
-                },
-                [],
-                'STrawberry 오디오/진동 모드를 변경합니다 (asmr / vibrate / silent).',
-                true,
-                true
-            );
-            ctx.registerSlashCommand(
-                'sb-play',
-                (args, value) => {
-                    const type = String(value || args || 'tap').trim();
-                    window.STrawberry.play(type === 'key' ? 'key' : 'tap');
-                    return '';
-                },
-                [],
-                'STrawberry ASMR 효과음 또는 진동을 재생합니다 (key / tap).',
-                true,
-                true
-            );
+            ctx.registerSlashCommand('sb-settings', () => { toggleSettingsPanel(); return ''; }, ['strawberry'], '🍓STrawberry Settings 창을 열거나 닫습니다.', true, true);
+            ctx.registerSlashCommand('sb-reload', (args, value) => {
+                reloadApp(String(value || args || '').trim().toLowerCase() === 'cache');
+                return '';
+            }, [], 'STrawberry 앱을 새로고침합니다. (/sb-reload cache 시 캐시 삭제 후 새로고침)', true, true);
+            ctx.registerSlashCommand('sb-mode', (args, value) => {
+                const mode = String(value || args || '').trim().toLowerCase();
+                if (!['asmr', 'vibrate', 'silent'].includes(mode)) return '사용법: /sb-mode asmr | vibrate | silent';
+                window.STrawberry.setMode(mode);
+                return `STrawberry 모드 → ${mode}`;
+            }, [], 'STrawberry 오디오/진동 모드를 변경합니다.', true, true);
+            ctx.registerSlashCommand('sb-play', (args, value) => {
+                window.STrawberry.play(String(value || args || 'tap').trim() === 'key' ? 'key' : 'tap');
+                return '';
+            }, [], 'STrawberry ASMR 효과음을 재생합니다.', true, true);
         } catch (e) {}
     }
 
@@ -340,13 +306,16 @@
         if (window.__strawberryAsmrBound) return;
         window.__strawberryAsmrBound = true;
 
-        const oldBtn = document.getElementById('__st_asmr_btn');
-        if (oldBtn) oldBtn.remove();
+        let lastTypeTs = 0;
+        document.addEventListener('input', (e) => {
+            const t = e.target;
+            if (!t || (t.tagName !== 'INPUT' && t.tagName !== 'TEXTAREA')) return;
+            const now = Date.now();
+            if (now - lastTypeTs < 45) return;
+            lastTypeTs = now;
+            playFeedback('key');
+        }, { passive: true });
 
-        document.addEventListener('keydown', (e) => {
-            if (e.repeat) return;
-            playFeedback('key', e.key || '');
-        }, true);
         document.addEventListener('click', (e) => {
             if (e.target && e.target.closest('button, a, .menu_button, .fa-solid, .interactable, .inline-drawer-toggle')) {
                 if (e.target.closest('#sb_test_key, #sb_test_tap')) return;
@@ -367,8 +336,6 @@
                 <div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div>
             </div>
             <div class="inline-drawer-content" style="padding: 8px 0;">
-
-                <!-- 섹션 1: 오디오 & 진동 -->
                 <div class="st-section" data-module="audio">
                     <div class="st-section-title">🎧 오디오 &amp; 진동</div>
                     <label class="st-field">
@@ -382,12 +349,10 @@
                     <label class="st-field">
                         ASMR 음색
                         <select id="sb_asmr_style" class="text_pole">
-                            <option value="pebble">🪨 조약돌 타건 (도글도글)</option>
-                            <option value="honey">🍯 꿀 키보드 (쫀득·크리미)</option>
-                            <option value="wood">🪵 우드 키보드 (따뜻한 목재)</option>
-                            <option value="paper">✍️ 종이에 쓰는 소리 (사각사각)</option>
-                            <option value="rain">🌧️ 빗방울 톡톡</option>
-                            <option value="silent_red">☁️ 저소음 적축 (폭신한 무소음감)</option>
+                            <option value="pebble">🪨 조약돌 타건 (pebble)</option>
+                            <option value="wood">🪵 우드 키보드 (wood)</option>
+                            <option value="pencil">✏️ 연필 소리 (pencil)</option>
+                            <option value="waterdrop">💧 물방울 (waterdrop)</option>
                         </select>
                     </label>
                     <label class="st-field">
@@ -408,7 +373,6 @@
                     </div>
                 </div>
 
-                <!-- 섹션 2: 앱 관리 (새로고침) -->
                 <div class="st-section" data-module="app">
                     <div class="st-section-title">🔄 앱 관리</div>
                     <div class="st-btn-stack">
@@ -416,8 +380,6 @@
                         <button id="sb_app_reload_cache" class="menu_button" type="button">🧹 캐시 삭제 후 새로고침</button>
                     </div>
                 </div>
-
-                <!-- 새 기능은 여기에 .st-section 블록을 추가해 확장할 수 있습니다 -->
             </div>
         </div>`;
 
@@ -445,16 +407,12 @@
 
         document.getElementById('sb_test_key').addEventListener('click', (e) => {
             e.stopPropagation();
-            const sampleKeys = ['a', ' ', 'Backspace', 'Enter'];
-            const key = sampleKeys[testKeyIndex % sampleKeys.length];
-            testKeyIndex++;
-            playFeedback('key', key);
+            playFeedback('key');
         });
         document.getElementById('sb_test_tap').addEventListener('click', (e) => {
             e.stopPropagation();
             playFeedback('tap');
         });
-
         document.getElementById('sb_app_reload').addEventListener('click', (e) => {
             e.stopPropagation();
             reloadApp(false);
