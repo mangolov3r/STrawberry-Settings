@@ -47,9 +47,6 @@
     function saveSettings() {
         try {
             localStorage.setItem(STORAGE_KEY, JSON.stringify(settings));
-            if (window.STAndroid && window.STAndroid.setSoundMode) {
-                window.STAndroid.setSoundMode(settings.audio.mode);
-            }
         } catch (e) {}
     }
 
@@ -155,7 +152,7 @@
                 const url = `${SFX_BASE_URL}${fileName}`;
                 const res = await fetch(url);
                 if (!res.ok) {
-                    console.warn('[STrawberry] 음원 로드 실패:', url, res.status);
+                    console.warn('[ASMR] 음원 로드 실패:', url, res.status);
                     return null;
                 }
                 const arr = await res.arrayBuffer();
@@ -164,7 +161,7 @@
                 sfxSampleCache.set(styleKey, analyzed);
                 return analyzed;
             } catch (err) {
-                console.warn('[STrawberry] 음원 디코딩 실패:', fileName, err);
+                console.warn('[ASMR] 음원 디코딩 실패:', fileName, err);
                 return null;
             } finally {
                 sfxLoadingMap.delete(styleKey);
@@ -221,9 +218,7 @@
     }
 
     function doVibrate(ms) {
-        if (window.STAndroid && window.STAndroid.vibrate) {
-            window.STAndroid.vibrate(ms);
-        } else if (navigator.vibrate) {
+        if (navigator.vibrate) {
             navigator.vibrate(ms);
         }
     }
@@ -257,27 +252,17 @@
                 if (sample) {
                     playDecodedSample(sample, styleKey, isKey, userVol);
                 } else if (window.toastr && toastr.warning) {
-                    toastr.warning(`sounds/${SOUND_MAP[styleKey]} 파일을 불러오지 못했습니다.`, 'STrawberry');
+                    toastr.warning(`sounds/${SOUND_MAP[styleKey]} 파일을 불러오지 못했습니다.`, '🔊ASMR');
                 }
             });
         } else {
-            // 일반 입력/클릭 중에는 로드만 해두고 뒤늦게 재생하지 않음
             loadSfxSample(styleKey);
-        }
-    }
-
-    function reloadApp(clearCache = false) {
-        if (window.STAndroid && typeof window.STAndroid.reloadApp === 'function') {
-            window.STAndroid.reloadApp(Boolean(clearCache));
-        } else {
-            window.location.reload();
         }
     }
 
     window.STrawberry = {
         getSettings: () => settings,
         toggleSettings: toggleSettingsPanel,
-        reloadApp,
         setMode: (mode) => {
             if (!['asmr', 'vibrate', 'silent'].includes(mode)) return;
             settings.audio.mode = mode;
@@ -287,8 +272,8 @@
         },
         play: (type = 'tap') => playFeedback(type),
         toast: (msg) => {
-            if (window.toastr && toastr.info) toastr.info(msg, 'STrawberry');
-            else console.log('[STrawberry]', msg);
+            if (window.toastr && toastr.info) toastr.info(msg, '🔊ASMR');
+            else console.log('[ASMR]', msg);
         },
     };
 
@@ -333,21 +318,17 @@
         const ctx = getContextSafe();
         if (!ctx || typeof ctx.registerSlashCommand !== 'function') return;
         try {
-            ctx.registerSlashCommand('sb-settings', () => { toggleSettingsPanel(); return ''; }, ['strawberry'], '🍓STrawberry Settings 창을 열거나 닫습니다.', true, true);
-            ctx.registerSlashCommand('sb-reload', (args, value) => {
-                reloadApp(String(value || args || '').trim().toLowerCase() === 'cache');
-                return '';
-            }, [], 'STrawberry 앱을 새로고침합니다. (/sb-reload cache 시 캐시 삭제 후 새로고침)', true, true);
+            ctx.registerSlashCommand('sb-settings', () => { toggleSettingsPanel(); return ''; }, ['asmr', 'strawberry'], '🔊ASMR 설정 창을 열거나 닫습니다.', true, true);
             ctx.registerSlashCommand('sb-mode', (args, value) => {
                 const mode = String(value || args || '').trim().toLowerCase();
                 if (!['asmr', 'vibrate', 'silent'].includes(mode)) return '사용법: /sb-mode asmr | vibrate | silent';
                 window.STrawberry.setMode(mode);
-                return `STrawberry 모드 → ${mode}`;
-            }, [], 'STrawberry 오디오/진동 모드를 변경합니다.', true, true);
+                return `🔊ASMR 모드 → ${mode}`;
+            }, [], '🔊ASMR 오디오/진동 모드를 변경합니다.', true, true);
             ctx.registerSlashCommand('sb-play', (args, value) => {
                 window.STrawberry.play(String(value || args || 'tap').trim() === 'key' ? 'key' : 'tap');
                 return '';
-            }, [], 'STrawberry ASMR 효과음을 재생합니다.', true, true);
+            }, [], '🔊ASMR 효과음을 재생합니다.', true, true);
         } catch (e) {}
     }
 
@@ -359,7 +340,7 @@
         let lastTypeTs = 0;
 
         document.addEventListener('input', (e) => {
-            if (!e.isTrusted) return; // 스크립트/확장이 발생시킨 자동 이벤트 무시
+            if (!e.isTrusted) return;
             const t = e.target;
             if (!t) return;
             const isTextarea = t.tagName === 'TEXTAREA';
@@ -373,7 +354,7 @@
         }, { passive: true });
 
         document.addEventListener('click', (e) => {
-            if (!e.isTrusted) return; // 자동 .click() 호출 무시
+            if (!e.isTrusted) return;
             if (e.target && e.target.closest('button, a, .menu_button, .fa-solid, .interactable, .inline-drawer-toggle')) {
                 if (e.target.closest('#sb_test_key, #sb_test_tap')) return;
                 playFeedback('tap');
@@ -389,7 +370,7 @@
         const html = `
         <div id="strawberry_settings_panel" class="inline-drawer">
             <div class="inline-drawer-toggle inline-drawer-header">
-                <b>🍓STrawberry Settings</b>
+                <b>🔊ASMR</b>
                 <div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div>
             </div>
             <div class="inline-drawer-content" style="padding: 8px 0;">
@@ -429,14 +410,6 @@
                         <button id="sb_test_tap" class="menu_button" type="button">🖱️ 클릭 테스트</button>
                     </div>
                 </div>
-
-                <div class="st-section" data-module="app">
-                    <div class="st-section-title">🔄 앱 관리</div>
-                    <div class="st-btn-stack">
-                        <button id="sb_app_reload" class="menu_button" type="button">🔄 앱 새로고침</button>
-                        <button id="sb_app_reload_cache" class="menu_button" type="button">🧹 캐시 삭제 후 새로고침</button>
-                    </div>
-                </div>
             </div>
         </div>`;
 
@@ -469,14 +442,6 @@
         document.getElementById('sb_test_tap').addEventListener('click', (e) => {
             e.stopPropagation();
             playFeedback('tap', true);
-        });
-        document.getElementById('sb_app_reload').addEventListener('click', (e) => {
-            e.stopPropagation();
-            reloadApp(false);
-        });
-        document.getElementById('sb_app_reload_cache').addEventListener('click', (e) => {
-            e.stopPropagation();
-            reloadApp(true);
         });
     }
 
