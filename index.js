@@ -2,20 +2,28 @@
     const STORAGE_KEY = 'strawberry_settings_v1';
     const SFX_BASE_URL = new URL('./sounds/', import.meta.url).href;
 
+    // 테마별 타건(key)과 클릭(tap) 음원 파일 매핑
     const SOUND_MAP = {
-        pebble: 'pebble.mp3',
-        wood: 'wood.mp3',
-        pencil: 'pencil.mp3',
-        waterdrop: 'waterdrop.mp3',
+        pebble: { key: 'pebble.mp3',     tap: 'mouse_click.mp3' },
+        wood:   { key: 'wood_type.mp3',  tap: 'wood.mp3' },
+        water:  { key: 'water_type.mp3', tap: 'waterdrop.mp3' },
+        pencil: { key: 'pencil.mp3',     tap: 'page_flip.mp3' },
     };
-    const VALID_STYLES = ['pebble', 'wood', 'pencil', 'waterdrop'];
+    const VALID_STYLES = ['pebble', 'wood', 'water', 'pencil'];
 
-    // 음색별 재생 길이(초)와 볼륨 보정 배율
+    // 음색 및 동작(key/tap)별 재생 길이(초), 볼륨 보정 배율, 에너지 임계치
     const STYLE_CONFIG = {
-        pebble:    { keyDur: 0.08, tapDur: 0.055, gainBoost: 1.0,  energyRatio: 0.30 },
-        wood:      { keyDur: 0.16, tapDur: 0.11,  gainBoost: 1.65, energyRatio: 0.25 },
-        pencil:    { keyDur: 0.35, tapDur: 0.22,  gainBoost: 1.25, energyRatio: 0.22 },
-        waterdrop: { keyDur: 0.20, tapDur: 0.13,  gainBoost: 1.0,  energyRatio: 0.28 },
+        pebble_key: { dur: 0.08,  gainBoost: 1.0,  energyRatio: 0.30 },
+        pebble_tap: { dur: 0.06,  gainBoost: 1.0,  energyRatio: 0.30 },
+
+        wood_key:   { dur: 0.14,  gainBoost: 1.5,  energyRatio: 0.25 },
+        wood_tap:   { dur: 0.12,  gainBoost: 1.5,  energyRatio: 0.25 },
+
+        water_key:  { dur: 0.18,  gainBoost: 1.1,  energyRatio: 0.28 },
+        water_tap:  { dur: 0.15,  gainBoost: 1.0,  energyRatio: 0.28 },
+
+        pencil_key: { dur: 0.35,  gainBoost: 1.25, energyRatio: 0.22 },
+        pencil_tap: { dur: 0.30,  gainBoost: 1.2,  energyRatio: 0.22 },
     };
 
     const defaults = {
@@ -32,6 +40,8 @@
         const out = Object.assign({}, target);
         if (!source || typeof source !== 'object') return out;
         out.audio = Object.assign({}, target.audio, source.audio || {});
+        // 기존 설정값('waterdrop') 호환 처리
+        if (out.audio.style === 'waterdrop') out.audio.style = 'water';
         if (!VALID_STYLES.includes(out.audio.style)) out.audio.style = 'pebble';
         return out;
     }
@@ -84,8 +94,8 @@
     }
 
     // MP3 전체를 50ms 단위로 훑어 실제로 소리가 나는 구간들만 목록으로 추출
-    function analyzeAudioSample(buffer, styleKey) {
-        const cfg = STYLE_CONFIG[styleKey] || STYLE_CONFIG.pebble;
+    function analyzeAudioSample(buffer, cacheKey) {
+        const cfg = STYLE_CONFIG[cacheKey] || STYLE_CONFIG.pebble_key;
         const data = buffer.getChannelData(0);
         const sr = buffer.sampleRate;
         const totalDur = buffer.duration;
@@ -111,7 +121,7 @@
         }
 
         const minRms = Math.max(0.004, maxRms * cfg.energyRatio);
-        const maxStartAllowed = Math.max(0, totalDur - cfg.keyDur);
+        const maxStartAllowed = Math.max(0, totalDur - cfg.dur);
 
         let validStarts = windows
             .filter((w) => w.rms >= minRms && w.startSec <= maxStartAllowed)
@@ -139,11 +149,14 @@
         };
     }
 
-    async function loadSfxSample(styleKey) {
-        const fileName = SOUND_MAP[styleKey];
+    async function loadSfxSample(styleKey, actionType) {
+        const themeFiles = SOUND_MAP[styleKey];
+        const fileName = themeFiles ? themeFiles[actionType] : null;
         if (!fileName) return null;
-        if (sfxSampleCache.has(styleKey)) return sfxSampleCache.get(styleKey);
-        if (sfxLoadingMap.has(styleKey)) return sfxLoadingMap.get(styleKey);
+
+        const cacheKey = `${styleKey}_${actionType}`;
+        if (sfxSampleCache.has(cacheKey)) return sfxSampleCache.get(cacheKey);
+        if (sfxLoadingMap.has(cacheKey)) return sfxLoadingMap.get(cacheKey);
 
         const p = (async () => {
             try {
@@ -157,41 +170,41 @@
                 }
                 const arr = await res.arrayBuffer();
                 const decoded = await ctx.decodeAudioData(arr);
-                const analyzed = analyzeAudioSample(decoded, styleKey);
-                sfxSampleCache.set(styleKey, analyzed);
+                const analyzed = analyzeAudioSample(decoded, cacheKey);
+                sfxSampleCache.set(cacheKey, analyzed);
                 return analyzed;
             } catch (err) {
                 console.warn('[ASMR] 음원 디코딩 실패:', fileName, err);
                 return null;
             } finally {
-                sfxLoadingMap.delete(styleKey);
+                sfxLoadingMap.delete(cacheKey);
             }
         })();
-        sfxLoadingMap.set(styleKey, p);
+        sfxLoadingMap.set(cacheKey, p);
         return p;
     }
 
-    function pickRandomStart(sample, styleKey) {
+    function pickRandomStart(sample, cacheKey) {
         const list = sample.validStarts;
         if (!list || list.length <= 1) return list && list[0] ? list[0] : 0;
 
-        const prev = lastStartMap.get(styleKey);
+        const prev = lastStartMap.get(cacheKey);
         let picked = list[Math.floor(Math.random() * list.length)];
         for (let i = 0; i < 4 && prev !== undefined && Math.abs(picked - prev) < 0.09; i++) {
             picked = list[Math.floor(Math.random() * list.length)];
         }
-        lastStartMap.set(styleKey, picked);
+        lastStartMap.set(cacheKey, picked);
         return picked;
     }
 
-    function playDecodedSample(sample, styleKey, isKey, userVol) {
+    function playDecodedSample(sample, cacheKey, isKey, userVol) {
         const ctx = getAudioCtx();
         if (!sample || !ctx) return;
 
-        const cfg = STYLE_CONFIG[styleKey] || STYLE_CONFIG.pebble;
+        const cfg = STYLE_CONFIG[cacheKey] || STYLE_CONFIG.pebble_key;
         const now = ctx.currentTime;
-        const startSec = pickRandomStart(sample, styleKey);
-        const targetDur = isKey ? cfg.keyDur : cfg.tapDur;
+        const startSec = pickRandomStart(sample, cacheKey);
+        const targetDur = cfg.dur;
         const remain = Math.max(0.04, sample.totalDur - startSec);
         const playDur = Math.min(remain, targetDur);
 
@@ -199,10 +212,10 @@
         src.buffer = sample.buffer;
         src.playbackRate.value = isKey
             ? 0.95 + Math.random() * 0.10
-            : 1.04 + Math.random() * 0.05;
+            : 0.98 + Math.random() * 0.04;
 
         const gain = ctx.createGain();
-        const peakGain = Math.min(2.5, sample.gainVal * userVol * (isKey ? 1.0 : 0.8));
+        const peakGain = Math.min(2.5, sample.gainVal * userVol);
         const fadeIn = Math.min(0.008, playDur * 0.15);
         const fadeOutStart = Math.max(fadeIn + 0.01, playDur - Math.min(0.04, playDur * 0.35));
 
@@ -225,38 +238,44 @@
 
     function playFeedback(type = 'tap', notifyIfMissing = false) {
         const a = settings.audio;
-        if (type === 'key' && !a.keySound) return;
-        if (type === 'tap' && !a.tapSound) return;
+        const actionType = type === 'key' ? 'key' : 'tap';
+        if (actionType === 'key' && !a.keySound) return;
+        if (actionType === 'tap' && !a.tapSound) return;
         if (a.mode === 'silent') return;
 
         if (a.mode === 'vibrate') {
-            doVibrate(type === 'key' ? 12 : 16);
+            doVibrate(actionType === 'key' ? 12 : 16);
             return;
         }
 
         if (!getAudioCtx()) return;
         if (!sfxPreloadedAll) {
             sfxPreloadedAll = true;
-            VALID_STYLES.forEach((k) => loadSfxSample(k));
+            VALID_STYLES.forEach((k) => {
+                loadSfxSample(k, 'key');
+                loadSfxSample(k, 'tap');
+            });
         }
 
-        const isKey = type === 'key';
+        const isKey = actionType === 'key';
         const styleKey = VALID_STYLES.includes(a.style) ? a.style : 'pebble';
+        const cacheKey = `${styleKey}_${actionType}`;
         const userVol = Math.max(0.05, Math.min(1.5, Number(a.volume) || 0.75));
 
-        const cached = sfxSampleCache.get(styleKey);
+        const cached = sfxSampleCache.get(cacheKey);
         if (cached) {
-            playDecodedSample(cached, styleKey, isKey, userVol);
+            playDecodedSample(cached, cacheKey, isKey, userVol);
         } else if (notifyIfMissing) {
-            loadSfxSample(styleKey).then((sample) => {
+            loadSfxSample(styleKey, actionType).then((sample) => {
                 if (sample) {
-                    playDecodedSample(sample, styleKey, isKey, userVol);
+                    playDecodedSample(sample, cacheKey, isKey, userVol);
                 } else if (window.toastr && toastr.warning) {
-                    toastr.warning(`sounds/${SOUND_MAP[styleKey]} 파일을 불러오지 못했습니다.`, '🔊ASMR');
+                    const fileName = SOUND_MAP[styleKey][actionType];
+                    toastr.warning(`sounds/${fileName} 파일을 불러오지 못했습니다.`, '🔊ASMR');
                 }
             });
         } else {
-            loadSfxSample(styleKey);
+            loadSfxSample(styleKey, actionType);
         }
     }
 
@@ -387,10 +406,10 @@
                     <label class="st-field">
                         ASMR 음색
                         <select id="sb_asmr_style" class="text_pole">
-                            <option value="pebble">🪨 조약돌 타건 (pebble)</option>
-                            <option value="wood">🪵 우드 키보드 (wood)</option>
-                            <option value="pencil">✏️ 연필 소리 (pencil)</option>
-                            <option value="waterdrop">💧 물방울 (waterdrop)</option>
+                            <option value="pebble">🪨 조약돌 타건 + 마우스 클릭</option>
+                            <option value="wood">🪵 우드 키보드 + 우드 클릭</option>
+                            <option value="water">💧 물 찰박 + 물방울 클릭</option>
+                            <option value="pencil">✏️ 연필 소리 + 책 넘김 클릭</option>
                         </select>
                     </label>
                     <label class="st-field">
