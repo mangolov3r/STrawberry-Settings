@@ -14,10 +14,10 @@
     // 음색 및 동작(key/tap)별 재생 길이(초), 볼륨 보정 배율, 에너지 임계치
     const STYLE_CONFIG = {
         pebble_key: { dur: 0.08,  gainBoost: 1.0,  energyRatio: 0.30 },
-        pebble_tap: { dur: 0.25,  gainBoost: 1.0,  energyRatio: 0.20 },
+        pebble_tap: { dur: 0.40,  gainBoost: 1.1,  energyRatio: 0.18, onlyFirst: true },
 
-        wood_key:   { dur: 0.25,  gainBoost: 1.5,  energyRatio: 0.20 },
-        wood_tap:   { dur: 0.25,  gainBoost: 1.5,  energyRatio: 0.20 },
+        wood_key:   { dur: 0.45,  gainBoost: 2.0,  energyRatio: 0.15 },
+        wood_tap:   { dur: 0.45,  gainBoost: 2.0,  energyRatio: 0.15 },
 
         water_key:  { dur: 0.18,  gainBoost: 1.1,  energyRatio: 0.28 },
         water_tap:  { dur: 0.15,  gainBoost: 1.0,  energyRatio: 0.28 },
