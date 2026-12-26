@@ -16,11 +16,11 @@
         pebble_key: { dur: 0.08,  gainBoost: 1.0,  energyRatio: 0.30 },
         pebble_tap: { dur: 0.40,  gainBoost: 1.1,  energyRatio: 0.18, onlyFirst: true },
 
-        wood_key:   { dur: 0.45,  gainBoost: 2.0,  energyRatio: 0.15 },
-        wood_tap:   { dur: 0.45,  gainBoost: 2.0,  energyRatio: 0.15 },
+        wood_key:   { dur: 0.18,  gainBoost: 1.0,  energyRatio: 0.25 },
+        wood_tap:   { dur: 0.25,  gainBoost: 1.0,  energyRatio: 0.25 },
 
-        water_key:  { dur: 0.18,  gainBoost: 1.1,  energyRatio: 0.28 },
-        water_tap:  { dur: 0.15,  gainBoost: 1.0,  energyRatio: 0.28 },
+        water_key:  { dur: 0.38,  gainBoost: 1.15, energyRatio: 0.18 },
+        water_tap:  { dur: 0.25,  gainBoost: 1.0,  energyRatio: 0.22 },
 
         pencil_key: { dur: 0.35,  gainBoost: 1.25, energyRatio: 0.22 },
         pencil_tap: { dur: 0.55,  gainBoost: 1.2,  energyRatio: 0.22, onlyFirst: true },
@@ -213,9 +213,10 @@
 
         const src = ctx.createBufferSource();
         src.buffer = sample.buffer;
-        src.playbackRate.value = isKey
-            ? 0.95 + Math.random() * 0.10
-            : 0.98 + Math.random() * 0.04;
+        // 우드 타건은 음정 변화 없이 원본 속도(1.0)로 재생
+        src.playbackRate.value = (cacheKey === 'wood_key')
+            ? 1.0
+            : (isKey ? 0.95 + Math.random() * 0.10 : 0.98 + Math.random() * 0.04);
 
         const gain = ctx.createGain();
         const peakGain = Math.min(2.5, sample.gainVal * userVol);
