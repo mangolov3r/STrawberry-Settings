@@ -14,16 +14,16 @@
     // 음색 및 동작(key/tap)별 재생 길이(초), 볼륨 보정 배율, 에너지 임계치
     const STYLE_CONFIG = {
         pebble_key: { dur: 0.08,  gainBoost: 1.0,  energyRatio: 0.30 },
-        pebble_tap: { dur: 0.06,  gainBoost: 1.0,  energyRatio: 0.30 },
+        pebble_tap: { dur: 0.25,  gainBoost: 1.0,  energyRatio: 0.20 },
 
-        wood_key:   { dur: 0.14,  gainBoost: 1.5,  energyRatio: 0.25 },
-        wood_tap:   { dur: 0.12,  gainBoost: 1.5,  energyRatio: 0.25 },
+        wood_key:   { dur: 0.25,  gainBoost: 1.5,  energyRatio: 0.20 },
+        wood_tap:   { dur: 0.25,  gainBoost: 1.5,  energyRatio: 0.20 },
 
         water_key:  { dur: 0.18,  gainBoost: 1.1,  energyRatio: 0.28 },
         water_tap:  { dur: 0.15,  gainBoost: 1.0,  energyRatio: 0.28 },
 
         pencil_key: { dur: 0.35,  gainBoost: 1.25, energyRatio: 0.22 },
-        pencil_tap: { dur: 0.30,  gainBoost: 1.2,  energyRatio: 0.22 },
+        pencil_tap: { dur: 0.55,  gainBoost: 1.2,  energyRatio: 0.22, onlyFirst: true },
     };
 
     const defaults = {
@@ -203,7 +203,10 @@
 
         const cfg = STYLE_CONFIG[cacheKey] || STYLE_CONFIG.pebble_key;
         const now = ctx.currentTime;
-        const startSec = pickRandomStart(sample, cacheKey);
+        // onlyFirst가 true면 항상 첫 번째 소리 시작점 사용
+        const startSec = cfg.onlyFirst
+            ? (sample.validStarts && sample.validStarts[0] ? sample.validStarts[0] : 0)
+            : pickRandomStart(sample, cacheKey);
         const targetDur = cfg.dur;
         const remain = Math.max(0.04, sample.totalDur - startSec);
         const playDur = Math.min(remain, targetDur);
