@@ -16,8 +16,8 @@
         pebble_key: { dur: 0.08,  gainBoost: 1.0,  energyRatio: 0.30 },
         pebble_tap: { dur: 0.40,  gainBoost: 1.1,  energyRatio: 0.18, onlyFirst: true },
 
-        wood_key:   { dur: 0.18,  gainBoost: 1.0,  energyRatio: 0.25 },
-        wood_tap:   { dur: 0.25,  gainBoost: 1.0,  energyRatio: 0.25 },
+        wood_key:   { dur: 0.22,  gainBoost: 1.0,  energyRatio: 0.35, onlyFirst: true, rawPlay: true },
+        wood_tap:   { dur: 0.25,  gainBoost: 1.0,  energyRatio: 0.35, onlyFirst: true, rawPlay: true },
 
         water_key:  { dur: 0.38,  gainBoost: 1.15, energyRatio: 0.18 },
         water_tap:  { dur: 0.25,  gainBoost: 1.0,  energyRatio: 0.22 },
@@ -213,15 +213,16 @@
 
         const src = ctx.createBufferSource();
         src.buffer = sample.buffer;
-        // 우드 타건은 음정 변화 없이 원본 속도(1.0)로 재생
-        src.playbackRate.value = (cacheKey === 'wood_key')
+        // 우드 테마는 음정 변화 없이 원본 속도(1.0)로 재생
+        src.playbackRate.value = (cacheKey === 'wood_key' || cacheKey === 'wood_tap')
             ? 1.0
             : (isKey ? 0.95 + Math.random() * 0.10 : 0.98 + Math.random() * 0.04);
 
         const gain = ctx.createGain();
-        const peakGain = Math.min(2.5, sample.gainVal * userVol);
-        const fadeIn = Math.min(0.008, playDur * 0.15);
-        const fadeOutStart = Math.max(fadeIn + 0.01, playDur - Math.min(0.04, playDur * 0.35));
+        // rawPlay가 true면 자동 증폭을 무시하고 사용자가 지정한 볼륨만 그대로 적용
+        const peakGain = cfg.rawPlay ? userVol : Math.min(2.5, sample.gainVal * userVol);
+        const fadeIn = Math.min(0.005, playDur * 0.1);
+        const fadeOutStart = Math.max(fadeIn + 0.01, playDur - Math.min(0.03, playDur * 0.3));
 
         gain.gain.setValueAtTime(0.0001, now);
         gain.gain.linearRampToValueAtTime(peakGain, now + fadeIn);
@@ -229,7 +230,8 @@
         gain.gain.exponentialRampToValueAtTime(0.0001, now + playDur);
 
         src.connect(gain);
-        gain.connect(getSfxDestination() || ctx.destination);
+        // rawPlay가 true면 컴프레서를 거치지 않고 원본 그대로 출력
+        gain.connect(cfg.rawPlay ? ctx.destination : (getSfxDestination() || ctx.destination));
         src.start(now, startSec, playDur + 0.01);
         src.stop(now + playDur + 0.02);
     }
